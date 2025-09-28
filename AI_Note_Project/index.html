@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI 笔记助手</title>
+    <style>
+        body {
+            font-family: "Microsoft Yahei", sans-serif;
+            max-width: 600px;
+            margin: 0 auto;
+            padding: 20px;
+            text-align: center;
+        }
+        h1 {
+            color: #333;
+        }
+        button {
+            background-color: #4CAF50;
+            color: white;
+            padding: 12px 20px;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 16px;
+            margin: 10px;
+        }
+        button:hover {
+            background-color: #45a049;
+        }
+        #imgPreview {
+            max-width: 100%;
+            margin: 20px 0;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            padding: 5px;
+            display: none; /* 初始隐藏预览图 */
+        }
+        #ocrResult {
+            width: 100%;
+            height: 200px;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            padding: 10px;
+            margin-top: 20px;
+            text-align: left;
+            overflow: auto;
+            display: none; /* 初始隐藏识别结果 */
+        }
+    </style>
+</head>
+<body>
+    <h1>AI 笔记助手</h1>
+    <button onclick="openCamera()">打开摄像头拍照</button>
+    <button onclick="selectImage()">从相册选择图片</button>
+    <img id="imgPreview" alt="图片预览">
+    <button onclick="uploadImage()">上传图片生成笔记</button>
+    <div id="ocrResult" placeholder="识别结果会显示在这里..."></div>
+
+    <input type="file" id="imageInput" accept="image/*" style="display: none;">
+    <video id="cameraVideo" autoplay style="display: none; max-width: 100%;"></video>
+    <canvas id="captureCanvas" style="display: none;"></canvas>
+
+    <script>
+        // 1. 打开摄像头
+        function openCamera() {
+            const video = document.getElementById('cameraVideo');
+            const canvas = document.getElementById('captureCanvas');
+            const ctx = canvas.getContext('2d');
+
+            // 获取摄像头媒体流
+            // 优先调用后置摄像头（mobile优先，facingMode: environment表示后置）
+            navigator.mediaDevices.getUserMedia({ 
+                video: { 
+                    facingMode: { ideal: "environment" }, // 核心：指定环境摄像头（后置）
+                    width: { ideal: 1280 },
+                    height: { ideal: 720 }
+                } 
+            })
+                .then(stream => {
+                    video.srcObject = stream;
+                    video.style.display = 'block';
+                    
+                    // 点击视频截图
+                    video.onclick = function() {
+                        canvas.width = video.videoWidth;
+                        canvas.height = video.videoHeight;
+                        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+                        
+                        // 显示预览图（转成base64）
+                        const imgPreview = document.getElementById('imgPreview');
+                        imgPreview.src = canvas.toDataURL('image/jpeg');
+                        imgPreview.style.display = 'block';
+                        
+                        // 停止摄像头
+                        stream.getTracks().forEach(track => track.stop());
+                        video.style.display = 'none';
+                    };
+                })
+                .catch(error => {
+                    alert('打开摄像头失败：' + error.message + '，请确保在安全环境下访问并允许摄像头权限');
+                });
+        }
+
+        // 2. 从相册选择图片
+        function selectImage() {
+            const input = document.getElementById('imageInput');
+            input.click();
+
+            input.onchange = function() {
+                if (input.files && input.files[0]) {
+                    const reader = new FileReader();
+                    reader.onload = function(e) {
+                        const imgPreview = document.getElementById('imgPreview');
+                        imgPreview.src = e.target.result;
+                        imgPreview.style.display = 'block';
+                    };
+                    reader.readAsDataURL(input.files[0]);
+                }
+            };
+        }
+
+        // 3. 上传图片到后端（对接 Flask 接口）
+        // 3. 上传图片到后端（改用FormData传文件）
+        function uploadImage() {
+            const imgPreview = document.getElementById('imgPreview');
+            const imgBase64 = imgPreview.src;
+
+            if (!imgBase64 || imgBase64.startsWith('data:image/svg+xml')) {
+                alert('请先拍照或选择图片！');
+                return;
+            }
+
+            // 替换成你电脑的局域网IP
+            const backendUrl = 'http://10.122.245.207:5000/upload'; 
+            
+            // 将base64转成Blob（模拟文件）
+            const blob = dataURLtoBlob(imgBase64);
+            const formData = new FormData();
+            formData.append('file', blob, 'note_image.jpg'); // 参数名是file，和后端一致
+
+            fetch(backendUrl, {
+                method: 'POST',
+                body: formData // 直接传FormData，不需要设置Content-Type
+            })
+            .then(response => response.json())
+            .then(data => {
+                if (data.code === 200) {
+                    alert('图片上传成功！接下来调用 OCR 识别文字...');
+                    recognizeWithOCR(data.data.file_path);
+                } else {
+                    alert('上传失败：' + data.message);
+                }
+            })
+            .catch(error => {
+                alert('上传出错！请检查：1. 手机和电脑是否同 WiFi 2. 后端服务是否运行 3. 局域网 IP 是否正确');
+                console.error('上传错误：', error);
+            });
+        }
+
+        // 辅助函数：将base64转成Blob
+        function dataURLtoBlob(dataurl) {
+            const arr = dataurl.split(',');
+            const mime = arr[0].match(/:(.*?);/)[1];
+            const bstr = atob(arr[1]);
+            let n = bstr.length;
+            const u8arr = new Uint8Array(n);
+            while (n--) {
+                u8arr[n] = bstr.charCodeAt(n);
+            }
+            return new Blob([u8arr], { type: mime });
+        }
+        // 4. 调用 OCR 识别（后续对接阿里云 OCR 时完善）
+        function recognizeWithOCR(filePath) {
+            // 先占位，后面替换成真正的 OCR 调用逻辑
+            const ocrResult = document.getElementById('ocrResult');
+            ocrResult.innerHTML = '图片已上传，正在调用 OCR 识别文字...';
+            ocrResult.style.display = 'block';
+            
+            // 这里后续会写：调用阿里云 OCR 的代码，把识别结果显示到 ocrResult 里
+        }
+    </script>
+</body>
+</html>
